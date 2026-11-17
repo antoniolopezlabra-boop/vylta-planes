@@ -542,7 +542,16 @@ function loadSlots() {
   var q='appointments?user_id=eq.'+S.biz.userId+'&date=eq.'+toDateStr(S.selectedDate)+'&status=not.in.(Cancelada,No%20asisti%C3%B3,Rechazada)&select=id,start_time,end_time,staff_id';
   if(S.selectedStaff&&S.selectedStaff.id) q+='&staff_id=eq.'+S.selectedStaff.id;
   var ownId=(S.resched&&S.resched.appt)?S.resched.appt.id:null;
-  return supaFetch(q).then(function(a){S.takenSlots=(a||[]).filter(function(x){return x.id!==ownId;});S.loadingSlots=false;}).catch(function(){S.takenSlots=[];S.loadingSlots=false;});
+  // Si la consulta falla (mala senal) NO se muestran los horarios como libres:
+  // antes takenSlots quedaba vacio y todo aparecia disponible, el cliente
+  // elegia un horario ocupado y chocaba con "ese horario acaba de ser reservado".
+  return supaFetch(q).then(function(a){S.takenSlots=(a||[]).filter(function(x){return x.id!==ownId;});S.slotsError=false;S.loadingSlots=false;}).catch(function(){S.takenSlots=[];S.slotsError=true;S.selectedSlot=null;S.selectedBlockEnd=null;S.loadingSlots=false;track('load_error',{step:'horarios',error:'no se pudieron cargar las citas ocupadas'});});
+}
+function retrySlots() {
+  if(typeof saveInputs==='function') saveInputs();
+  S.slotsError=false; S.loadingSlots=true;
+  renderSections();
+  loadSlots().then(renderSections);
 }
 
 // Construye los slots disponibles aplicando:
@@ -1044,6 +1053,8 @@ function renderDateSection() {
     shtml='<div class="slots-empty">&#x1F465; Elige un colaborador para ver los horarios.</div>';
   } else if(S.loadingSlots){
     shtml='<div class="slots-empty">Cargando horarios...</div>';
+  } else if(S.slotsError){
+    shtml='<div class="slots-empty">No pudimos cargar los horarios disponibles. Revisa tu conexi&#xF3;n e intenta de nuevo.<br><button type="button" class="date-btn" style="width:auto;padding:0 16px;margin-top:10px" onclick="retrySlots()">Reintentar</button></div>';
   } else if(blockMode){
     // Modo bloques: solo ventanas fijas definidas por el negocio.
     if(!blocks||!blocks.length){
@@ -1267,7 +1278,7 @@ function submitBooking() {
       staff_id:(staff&&staff.id)?staff.id:null
     })
   }).then(function(r){return r.json().then(function(d){
-    if(!r.ok||d.error) throw new Error(d.error||('Error '+r.status));
+    if(!r.ok||d.error){ var err=new Error(d.error||('Error '+r.status)); err.code=d.code; throw err; }
     S.submitted=true;
     track('booked');
     renderSuccess();
@@ -1284,6 +1295,15 @@ function submitBooking() {
     }
     refreshBtn();
     showErr(e.message);
+    // Horario ocupado o bloqueado: quitar la seleccion y recargar los horarios
+    // reales. Antes el mismo horario seguia elegido, el cliente volvia a tocar
+    // "Confirmar" y repetia el error (y gastaba intentos).
+    if(e && (e.code==='SLOT_TAKEN'||e.code==='SLOT_BLOCKED'||e.code==='SLOT_HELD')){
+      if(typeof saveInputs==='function') saveInputs();
+      S.selectedSlot=null; S.selectedBlockEnd=null; S.loadingSlots=true;
+      renderSections();
+      loadSlots().then(renderSections);
+    }
   });
 }
 
